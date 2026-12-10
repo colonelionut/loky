@@ -7,7 +7,9 @@ from loky import process_executor
 from loky.process_executor import _runnable_procs_running, _select_sensor
 
 
-@pytest.mark.skipif(not os.path.exists("/proc/stat"), reason="requires /proc/stat")
+@pytest.mark.skipif(
+    not os.path.exists("/proc/stat"), reason="requires /proc/stat"
+)
 def test_procs_running_sensor_on_real_proc():
     runnable = _runnable_procs_running()
     assert isinstance(runnable, float)
