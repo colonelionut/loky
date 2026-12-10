@@ -69,7 +69,7 @@ import warnings
 import itertools
 import traceback
 import threading
-from time import time, sleep
+from time import monotonic, sleep, time
 import multiprocessing as mp
 from functools import partial
 from pickle import PicklingError
@@ -127,16 +127,44 @@ except ImportError:
 # this system.
 
 
+def _count_own_running_threads():
+    """Return the number of runnable threads of the current process.
+
+    They must not be counted as load: the thread reading the sensor is
+    running, and submit() wakes up the executor manager thread, which
+    wakes up the queue feeder thread, right before the workers are
+    adjusted.
+    """
+    try:
+        tids = os.listdir("/proc/self/task")
+    except OSError:
+        return 1
+    n_running = 0
+    for tid in tids:
+        try:
+            with open(f"/proc/self/task/{tid}/stat") as f:
+                # The thread name is between parentheses and can contain
+                # spaces and parentheses, so split on the last ")".
+                state = f.read().rsplit(")", 1)[1].split()[0]
+        except (OSError, IndexError):
+            continue
+        if state == "R":
+            n_running += 1
+    return n_running
+
+
 def _runnable_procs_running():
     try:
         with open("/proc/stat") as f:
             for line in f:
                 if line.startswith("procs_running"):
-                    # Do not count the thread that is reading /proc/stat.
-                    return max(0.0, float(line.split()[1]) - 1)
+                    total = float(line.split()[1])
+                    break
+            else:
+                return None
     except OSError:
-        pass
-    return None
+        return None
+    return max(0.0, total - _count_own_running_threads())
 
 
 # Maps the sensor name to (sensor function, ramp interval in seconds). The
@@ -155,6 +183,25 @@ def _select_sensor():
             f"LOKY_LOAD_SENSOR must be one of {sorted(_SENSORS)}, "
             f"got {name!r}"
         ) from None
+
+
+def _resolve_max_load(max_load):
+    # The explicit argument wins over the LOKY_MAX_LOAD environment variable.
+    if max_load is None:
+        env = os.environ.get("LOKY_MAX_LOAD")
+        if env is None:
+            return None
+        try:
+            max_load = float(env)
+        except ValueError:
+            raise ValueError(
+                f"LOKY_MAX_LOAD must be a number, got {env!r}"
+            ) from None
+    max_load = float(max_load)
+    # Written as "not > 0" so that NaN is rejected too.
+    if not max_load > 0:
+        raise ValueError(f"max_load must be greater than 0, got {max_load}")
+    return max_load
 
 
 class _RecycledWorkerPid(int):
@@ -1200,6 +1247,7 @@ class ProcessPoolExecutor(Executor):
         initializer=None,
         initargs=(),
         env=None,
+        max_load=None,
     ):
         """Initializes a new ProcessPoolExecutor instance.
 
@@ -1224,6 +1272,13 @@ class ProcessPoolExecutor(Executor):
             env: A dict of environment variable to overwrite in the child
                 process. The environment variables are set before any module is
                 loaded. Note that this only works with the loky context.
+            max_load: float, optional (default: None)
+                If set, workers are started one at a time, and only while the
+                number of runnable tasks on the whole machine is below
+                max_load * os.cpu_count(). More workers are added later if the
+                machine becomes less busy. At least one worker is always
+                running. Can also be set with the LOKY_MAX_LOAD environment
+                variable. None keeps the current behaviour.
         """
         _check_system_limits()
 
@@ -1248,6 +1303,17 @@ class ProcessPoolExecutor(Executor):
             context = get_context()
         self._context = context
         self._env = env
+
+        # Load-aware worker spawning. The sensor is only selected when
+        # max_load is set, so that a wrong LOKY_LOAD_SENSOR cannot break an
+        # executor that does not use max_load.
+        self._max_load = _resolve_max_load(max_load)
+        self._load_sensor = (
+            _select_sensor() if self._max_load is not None else None
+        )
+        # monotonic() time of the last worker spawn, used by the ramp gate.
+        self._last_spawn = 0.0
+        self._sensor_warned = False
 
         self._initializer, self._initargs = _prepare_initializer(
             initializer, initargs
@@ -1350,35 +1416,79 @@ class ProcessPoolExecutor(Executor):
                         _python_exit
                     )
 
-    def _adjust_process_count(self):
-        while len(self._processes) < self._max_workers:
-            worker_exit_lock = self._context.BoundedSemaphore(1)
-            args = (
-                self._call_queue,
-                self._result_queue,
-                self._initializer,
-                self._initargs,
-                self._processes_management_lock,
-                self._timeout,
-                worker_exit_lock,
-                _CURRENT_DEPTH + 1,
+    def _spawn_worker(self):
+        worker_exit_lock = self._context.BoundedSemaphore(1)
+        args = (
+            self._call_queue,
+            self._result_queue,
+            self._initializer,
+            self._initargs,
+            self._processes_management_lock,
+            self._timeout,
+            worker_exit_lock,
+            _CURRENT_DEPTH + 1,
+        )
+        worker_exit_lock.acquire()
+        try:
+            # Try to spawn the process with some environment variable to
+            # overwrite but it only works with the loky context for now.
+            p = self._context.Process(
+                target=_process_worker, args=args, env=self._env
             )
-            worker_exit_lock.acquire()
-            try:
-                # Try to spawn the process with some environment variable to
-                # overwrite but it only works with the loky context for now.
-                p = self._context.Process(
-                    target=_process_worker, args=args, env=self._env
-                )
-            except TypeError:
-                p = self._context.Process(target=_process_worker, args=args)
-            p._worker_exit_lock = worker_exit_lock
-            p.start()
-            self._processes[p.pid] = p
+        except TypeError:
+            p = self._context.Process(target=_process_worker, args=args)
+        p._worker_exit_lock = worker_exit_lock
+        p.start()
+        self._processes[p.pid] = p
+        self._last_spawn = monotonic()
+
+    def _adjust_process_count(self):
+        if self._max_load is None:
+            while len(self._processes) < self._max_workers:
+                self._spawn_worker()
+        else:
+            self._adjust_process_count_by_load()
         mp.util.debug(
-            f"Adjusted process count to {self._max_workers}: "
+            f"Adjusted process count to {len(self._processes)}: "
             f"{[(p.name, pid) for pid, p in self._processes.items()]}"
         )
+
+    def _adjust_process_count_by_load(self):
+        n_processes = len(self._processes)
+        # Always keep at least one worker, so that the tasks make progress
+        # even on a fully loaded machine.
+        if n_processes == 0:
+            self._spawn_worker()
+            return
+        if n_processes >= self._max_workers:
+            return
+
+        # Start at most one worker per ramp interval. The gate is checked
+        # before reading the sensor: many submits in a row would otherwise
+        # start all the workers at once, and the sensor is read at most once
+        # per interval.
+        sensor, ramp_interval = self._load_sensor
+        if monotonic() - self._last_spawn < ramp_interval:
+            return
+
+        runnable = sensor()
+        if runnable is None:
+            if not self._sensor_warned:
+                warnings.warn(
+                    "max_load: no load sensor available on this system, "
+                    "starting all workers.",
+                    UserWarning,
+                )
+                self._sensor_warned = True
+            while len(self._processes) < self._max_workers:
+                self._spawn_worker()
+            return
+
+        # The sensor measures the whole machine, so the threshold uses all
+        # the CPUs of the machine and not loky's cpu_count(), which accounts
+        # for cgroups and LOKY_MAX_CPU_COUNT.
+        if runnable < self._max_load * (os.cpu_count() or 1):
+            self._spawn_worker()
 
     def _ensure_executor_running(self):
         """ensures all workers and management thread are running"""

@@ -1,10 +1,18 @@
 import io
 import os
+import time
+import warnings
 
 import pytest
 
 from loky import process_executor
-from loky.process_executor import _runnable_procs_running, _select_sensor
+from loky import ProcessPoolExecutor, get_reusable_executor
+from loky.process_executor import (
+    _count_own_running_threads,
+    _resolve_max_load,
+    _runnable_procs_running,
+    _select_sensor,
+)
 
 
 @pytest.mark.skipif(
@@ -48,9 +56,246 @@ def test_max_load_unknown_sensor(monkeypatch):
 def test_procs_running_sensor_parsing(monkeypatch, value, expected):
     content = f"cpu 1 2 3 4\nprocs_running {value}\nprocs_blocked 0\n"
     monkeypatch.setattr(
+        process_executor, "_count_own_running_threads", lambda: 1
+    )
+    monkeypatch.setattr(
         process_executor,
         "open",
         lambda *a, **k: io.StringIO(content),
         raising=False,
     )
     assert _runnable_procs_running() == expected
+
+
+@pytest.mark.skipif(
+    not os.path.exists("/proc/self/task"), reason="requires /proc/self/task"
+)
+def test_count_own_running_threads_real_proc():
+    # At least the thread running this test is runnable.
+    assert _count_own_running_threads() >= 1
+
+
+@pytest.mark.skipif(
+    not os.path.exists("/proc/self/task"), reason="requires /proc/self/task"
+)
+@pytest.mark.parametrize(
+    "stat, at_least_one",
+    [
+        ("1234 (my (odd) thread) R 1 2 3", True),
+        ("1234 (a) R) S 1 2 3", False),
+    ],
+)
+def test_count_own_running_threads_parsing(monkeypatch, stat, at_least_one):
+    # Every thread gets the same fake stat line. The name can contain
+    # spaces and parentheses, so the state is the field after the last ")".
+    monkeypatch.setattr(
+        process_executor,
+        "open",
+        lambda *a, **k: io.StringIO(stat),
+        raising=False,
+    )
+    n_running = _count_own_running_threads()
+    if at_least_one:
+        assert n_running >= 1
+    else:
+        assert n_running == 0
+
+
+def test_resolve_max_load_none_without_env(monkeypatch):
+    monkeypatch.delenv("LOKY_MAX_LOAD", raising=False)
+    assert _resolve_max_load(None) is None
+
+
+def test_resolve_max_load_explicit(monkeypatch):
+    monkeypatch.delenv("LOKY_MAX_LOAD", raising=False)
+    assert _resolve_max_load(1.5) == 1.5
+
+
+def test_resolve_max_load_from_env(monkeypatch):
+    monkeypatch.setenv("LOKY_MAX_LOAD", "2")
+    assert _resolve_max_load(None) == 2.0
+
+
+def test_max_load_env_priority(monkeypatch):
+    monkeypatch.setenv("LOKY_MAX_LOAD", "3")
+    assert _resolve_max_load(1.0) == 1.0
+
+
+@pytest.mark.parametrize("value", [0, -1, float("nan")])
+def test_max_load_invalid_argument(monkeypatch, value):
+    monkeypatch.delenv("LOKY_MAX_LOAD", raising=False)
+    with pytest.raises(ValueError, match="max_load must be greater than 0"):
+        _resolve_max_load(value)
+
+
+def test_max_load_invalid_env_not_a_number(monkeypatch):
+    monkeypatch.setenv("LOKY_MAX_LOAD", "abc")
+    with pytest.raises(ValueError, match="LOKY_MAX_LOAD.*'abc'"):
+        _resolve_max_load(None)
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan"])
+def test_max_load_invalid_env(monkeypatch, value):
+    monkeypatch.setenv("LOKY_MAX_LOAD", value)
+    with pytest.raises(ValueError, match="max_load must be greater than 0"):
+        _resolve_max_load(None)
+
+
+def test_executor_without_max_load(monkeypatch):
+    monkeypatch.delenv("LOKY_MAX_LOAD", raising=False)
+    executor = ProcessPoolExecutor(max_workers=2)
+    try:
+        assert executor._max_load is None
+        assert executor._load_sensor is None
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_executor_with_max_load(monkeypatch):
+    monkeypatch.delenv("LOKY_LOAD_SENSOR", raising=False)
+    executor = ProcessPoolExecutor(max_workers=2, max_load=1.0)
+    try:
+        assert executor._max_load == 1.0
+        assert (
+            executor._load_sensor is process_executor._SENSORS["procs_running"]
+        )
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_max_load_reusable_kwargs(monkeypatch):
+    monkeypatch.delenv("LOKY_MAX_LOAD", raising=False)
+    monkeypatch.delenv("LOKY_LOAD_SENSOR", raising=False)
+    e1 = get_reusable_executor(max_workers=2)
+    e2 = get_reusable_executor(max_workers=2, max_load=1.0)
+    try:
+        assert e1 is not e2
+        assert e1._max_load is None
+        assert e2._max_load == 1.0
+    finally:
+        e2.shutdown(wait=True)
+
+
+def test_spawn_worker_records_last_spawn():
+    executor = ProcessPoolExecutor(max_workers=2)
+    try:
+        assert executor._last_spawn == 0.0
+        assert executor.submit(abs, -1).result() == 1
+        assert executor._last_spawn > 0
+    finally:
+        executor.shutdown(wait=True)
+
+
+def _square_slowly(x):
+    time.sleep(0.01)
+    return x * x
+
+
+def _submit_for(executor, duration, interval=0.02):
+    # Without the manager thread retry, the pool only grows on submit, so
+    # keep submitting for several ramp intervals.
+    futures = []
+    deadline = time.monotonic() + duration
+    while time.monotonic() < deadline:
+        i = len(futures)
+        futures.append((i, executor.submit(_square_slowly, i)))
+        time.sleep(interval)
+    return futures
+
+
+def _check_results(futures):
+    for i, future in futures:
+        assert future.result(timeout=30) == i * i
+
+
+@pytest.fixture
+def fake_load(monkeypatch):
+    load = {"runnable": 0.0}
+    monkeypatch.setitem(
+        process_executor._SENSORS, "fake", (lambda: load["runnable"], 0.1)
+    )
+    monkeypatch.setenv("LOKY_LOAD_SENSOR", "fake")
+    monkeypatch.delenv("LOKY_MAX_LOAD", raising=False)
+    return load
+
+
+def test_max_load_none_unchanged(monkeypatch):
+    monkeypatch.delenv("LOKY_MAX_LOAD", raising=False)
+    executor = ProcessPoolExecutor(max_workers=4)
+    try:
+        future = executor.submit(_square_slowly, 3)
+        assert len(executor._processes) == 4
+        assert future.result() == 9
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_max_load_full_machine(fake_load):
+    fake_load["runnable"] = 1000
+    executor = ProcessPoolExecutor(max_workers=4, max_load=1.0)
+    try:
+        futures = _submit_for(executor, 1.0)
+        assert len(executor._processes) == 1
+        _check_results(futures)
+        assert len(executor._processes) == 1
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_max_load_empty_machine_ramps(fake_load):
+    executor = ProcessPoolExecutor(max_workers=4, max_load=1.0)
+    spawn_times = []
+    original_spawn_worker = executor._spawn_worker
+
+    def recording_spawn_worker():
+        original_spawn_worker()
+        spawn_times.append(time.monotonic())
+
+    executor._spawn_worker = recording_spawn_worker
+    try:
+        futures = _submit_for(executor, 1.5)
+        _check_results(futures)
+        assert len(executor._processes) == 4
+        assert len(spawn_times) == 4
+        gaps = [b - a for a, b in zip(spawn_times, spawn_times[1:])]
+        assert all(gap >= 0.1 for gap in gaps), gaps
+    finally:
+        executor.shutdown(wait=True)
+
+
+@pytest.mark.skipif(
+    (os.cpu_count() or 1) < 4, reason="requires at least 4 CPUs"
+)
+def test_max_load_stops_at_threshold(monkeypatch):
+    # Other processes use all the CPUs but 2. Like the real sensor, the fake
+    # one also counts the workers of the executor.
+    holder = {}
+
+    def sensor():
+        return len(holder["executor"]._processes) + os.cpu_count() - 2
+
+    monkeypatch.setitem(process_executor._SENSORS, "fake", (sensor, 0.1))
+    monkeypatch.setenv("LOKY_LOAD_SENSOR", "fake")
+    executor = ProcessPoolExecutor(max_workers=4, max_load=1)
+    holder["executor"] = executor
+    try:
+        futures = _submit_for(executor, 1.5)
+        _check_results(futures)
+        assert len(executor._processes) == 2
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_max_load_sensor_none(fake_load):
+    fake_load["runnable"] = None
+    executor = ProcessPoolExecutor(max_workers=4, max_load=1.0)
+    try:
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            futures = _submit_for(executor, 0.5)
+        _check_results(futures)
+        assert len(executor._processes) == 4
+        messages = [str(w.message) for w in record]
+        assert sum("no load sensor" in m for m in messages) == 1, messages
+    finally:
+        executor.shutdown(wait=True)

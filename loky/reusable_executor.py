@@ -58,6 +58,7 @@ def get_reusable_executor(
     initializer=None,
     initargs=(),
     env=None,
+    max_load=None,
 ):
     """Return the current ReusableExecutor instance for the current thread.
 
@@ -98,6 +99,12 @@ def get_reusable_executor(
     in the child processes to value ``VAL``. The environment variables are set
     in the children before any module is loaded. This only works with the
     ``loky`` context.
+
+    When ``max_load`` is set, workers are started one at a time, and only
+    while the number of runnable tasks on the whole machine is below
+    ``max_load * os.cpu_count()``. At least one worker is always running.
+    It can also be set with the ``LOKY_MAX_LOAD`` environment variable.
+    ``None`` keeps the current behaviour.
     """
     _executor, _ = _ReusablePoolExecutor.get_reusable_executor(
         max_workers=max_workers,
@@ -110,6 +117,7 @@ def get_reusable_executor(
         initializer=initializer,
         initargs=initargs,
         env=env,
+        max_load=max_load,
     )
     return _executor
 
@@ -126,6 +134,7 @@ class _ReusablePoolExecutor(ProcessPoolExecutor):
         initializer=None,
         initargs=(),
         env=None,
+        max_load=None,
     ):
         super().__init__(
             max_workers=max_workers,
@@ -136,6 +145,7 @@ class _ReusablePoolExecutor(ProcessPoolExecutor):
             initializer=initializer,
             initargs=initargs,
             env=env,
+            max_load=max_load,
         )
         self.executor_id = executor_id
 
@@ -152,6 +162,7 @@ class _ReusablePoolExecutor(ProcessPoolExecutor):
         initializer=None,
         initargs=(),
         env=None,
+        max_load=None,
     ):
         executor = _executor_storage.executor
 
@@ -180,6 +191,7 @@ class _ReusablePoolExecutor(ProcessPoolExecutor):
             initializer=initializer,
             initargs=initargs,
             env=env,
+            max_load=max_load,
         )
         if executor is None:
             is_reused = False
