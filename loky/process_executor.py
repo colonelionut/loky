@@ -122,6 +122,41 @@ except ImportError:
     _USE_PSUTIL = False
 
 
+# Load sensors used by ``max_load``. Each sensor returns the number of
+# runnable tasks on the whole machine, or None if it is not available on
+# this system.
+
+
+def _runnable_procs_running():
+    try:
+        with open("/proc/stat") as f:
+            for line in f:
+                if line.startswith("procs_running"):
+                    # Do not count the thread that is reading /proc/stat.
+                    return max(0.0, float(line.split()[1]) - 1)
+    except OSError:
+        pass
+    return None
+
+
+# Maps the sensor name to (sensor function, ramp interval in seconds). The
+# ramp interval is the minimum delay between two worker spawns.
+_SENSORS = {
+    "procs_running": (_runnable_procs_running, 1.0),
+}
+
+
+def _select_sensor():
+    name = os.environ.get("LOKY_LOAD_SENSOR", "procs_running")
+    try:
+        return _SENSORS[name]
+    except KeyError:
+        raise ValueError(
+            f"LOKY_LOAD_SENSOR must be one of {sorted(_SENSORS)}, "
+            f"got {name!r}"
+        ) from None
+
+
 class _RecycledWorkerPid(int):
     """PID of a worker that the executor itself decided to shut down.
 
