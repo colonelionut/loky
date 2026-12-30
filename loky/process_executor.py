@@ -1313,6 +1313,8 @@ class ProcessPoolExecutor(Executor):
         )
         # monotonic() time of the last worker spawn, used by the ramp gate.
         self._last_spawn = 0.0
+        # monotonic() time of the last sensor reading, used by the same gate.
+        self._last_reading = 0.0
         self._sensor_warned = False
 
         self._initializer, self._initargs = _prepare_initializer(
@@ -1463,14 +1465,15 @@ class ProcessPoolExecutor(Executor):
         if n_processes >= self._max_workers:
             return
 
-        # Start at most one worker per ramp interval. The gate is checked
-        # before reading the sensor: many submits in a row would otherwise
-        # start all the workers at once, and the sensor is read at most once
-        # per interval.
+        # Read the sensor and start a worker at most once per ramp interval.
+        # Looking at the last spawn is not enough: on a full machine nothing
+        # is spawned, and every submit would read the sensor.
         sensor, ramp_interval = self._load_sensor
-        if monotonic() - self._last_spawn < ramp_interval:
+        last_decision = max(self._last_spawn, self._last_reading)
+        if monotonic() - last_decision < ramp_interval:
             return
 
+        self._last_reading = monotonic()
         runnable = sensor()
         if runnable is None:
             if not self._sensor_warned:

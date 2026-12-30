@@ -299,3 +299,26 @@ def test_max_load_sensor_none(fake_load):
         assert sum("no load sensor" in m for m in messages) == 1, messages
     finally:
         executor.shutdown(wait=True)
+
+
+def test_max_load_sensor_read_once_per_interval(monkeypatch):
+    # On a full machine no worker is started, but the sensor must still be
+    # read at most once per ramp interval, whatever the number of submits.
+    readings = []
+
+    def sensor():
+        readings.append(time.monotonic())
+        return 1000
+
+    monkeypatch.setitem(process_executor._SENSORS, "fake", (sensor, 0.1))
+    monkeypatch.setenv("LOKY_LOAD_SENSOR", "fake")
+    executor = ProcessPoolExecutor(max_workers=4, max_load=1.0)
+    try:
+        futures = _submit_for(executor, 1.0, interval=0.005)
+        _check_results(futures)
+        assert len(futures) > 2 * len(readings)
+        assert len(readings) >= 2
+        gaps = [b - a for a, b in zip(readings, readings[1:])]
+        assert all(gap >= 0.099 for gap in gaps), gaps
+    finally:
+        executor.shutdown(wait=True)
