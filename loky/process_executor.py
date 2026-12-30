@@ -169,10 +169,29 @@ def _runnable_procs_running():
     return max(0.0, total - own)
 
 
+_PROCS_RUNNING_SAMPLES = 5
+_PROCS_RUNNING_SAMPLE_GAP = 0.002
+
+
+def _runnable_procs_running_max():
+    # One reading can be too low, and since the pool only grows, one low
+    # reading adds a worker for good. Take the highest of a few readings.
+    highest = None
+    for i in range(_PROCS_RUNNING_SAMPLES):
+        if i:
+            sleep(_PROCS_RUNNING_SAMPLE_GAP)
+        value = _runnable_procs_running()
+        if value is None:
+            return None
+        highest = value if highest is None else max(highest, value)
+    return highest
+
+
 # Maps the sensor name to (sensor function, ramp interval in seconds). The
 # ramp interval is the minimum delay between two worker spawns.
 _SENSORS = {
     "procs_running": (_runnable_procs_running, 1.0),
+    "procs_running_max": (_runnable_procs_running_max, 1.0),
 }
 
 

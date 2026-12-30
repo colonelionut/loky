@@ -11,6 +11,7 @@ from loky.process_executor import (
     _count_own_running_threads,
     _resolve_max_load,
     _runnable_procs_running,
+    _runnable_procs_running_max,
     _select_sensor,
 )
 
@@ -99,6 +100,22 @@ def test_count_own_running_threads_parsing(monkeypatch, stat, at_least_one):
         assert n_running >= 1
     else:
         assert n_running == 0
+
+
+def test_procs_running_max_takes_highest_reading(monkeypatch):
+    readings = iter([3.0, 5.0, 4.0, 2.0, 1.0])
+    monkeypatch.setattr(
+        process_executor, "_runnable_procs_running", lambda: next(readings)
+    )
+    monkeypatch.setattr(process_executor, "_PROCS_RUNNING_SAMPLE_GAP", 0)
+    assert _runnable_procs_running_max() == 5.0
+
+
+def test_procs_running_max_unavailable(monkeypatch):
+    monkeypatch.setattr(
+        process_executor, "_runnable_procs_running", lambda: None
+    )
+    assert _runnable_procs_running_max() is None
 
 
 def test_resolve_max_load_none_without_env(monkeypatch):
