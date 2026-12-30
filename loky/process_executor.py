@@ -1445,15 +1445,18 @@ class ProcessPoolExecutor(Executor):
         self._last_spawn = monotonic()
 
     def _adjust_process_count(self):
+        n_processes = len(self._processes)
         if self._max_load is None:
             while len(self._processes) < self._max_workers:
                 self._spawn_worker()
         else:
             self._adjust_process_count_by_load()
-        mp.util.debug(
-            f"Adjusted process count to {len(self._processes)}: "
-            f"{[(p.name, pid) for pid, p in self._processes.items()]}"
-        )
+        # With max_load, most calls do not start any worker.
+        if len(self._processes) != n_processes:
+            mp.util.debug(
+                f"Adjusted process count to {len(self._processes)}: "
+                f"{[(p.name, pid) for pid, p in self._processes.items()]}"
+            )
 
     def _adjust_process_count_by_load(self):
         n_processes = len(self._processes)

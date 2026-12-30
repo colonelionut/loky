@@ -322,3 +322,18 @@ def test_max_load_sensor_read_once_per_interval(monkeypatch):
         assert all(gap >= 0.099 for gap in gaps), gaps
     finally:
         executor.shutdown(wait=True)
+
+
+def test_adjust_logged_only_when_pool_changes(fake_load, monkeypatch):
+    fake_load["runnable"] = 1000
+    messages = []
+    monkeypatch.setattr(
+        process_executor.mp.util, "debug", lambda m, *a: messages.append(m)
+    )
+    executor = ProcessPoolExecutor(max_workers=4, max_load=1.0)
+    try:
+        _check_results(_submit_for(executor, 0.3))
+        adjusted = [m for m in messages if "Adjusted process count" in m]
+        assert len(adjusted) == 1, adjusted
+    finally:
+        executor.shutdown(wait=True)
