@@ -225,12 +225,16 @@ _SENSORS = {
 def _select_sensor():
     name = os.environ.get("LOKY_LOAD_SENSOR", "procs_running")
     try:
-        return _SENSORS[name]
+        sensor, ramp_interval = _SENSORS[name]
     except KeyError:
         raise ValueError(
             f"LOKY_LOAD_SENSOR must be one of {sorted(_SENSORS)}, "
             f"got {name!r}"
         ) from None
+    # A sensor that keeps a state is a class: one instance per executor.
+    if isinstance(sensor, type):
+        sensor = sensor()
+    return sensor, ramp_interval
 
 
 def _resolve_max_load(max_load):

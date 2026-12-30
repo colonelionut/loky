@@ -46,7 +46,7 @@ def test_select_sensor_from_env(monkeypatch):
     fake = (lambda: 0.0, 0.1)
     monkeypatch.setitem(process_executor._SENSORS, "fake", fake)
     monkeypatch.setenv("LOKY_LOAD_SENSOR", "fake")
-    assert _select_sensor() is fake
+    assert _select_sensor() == fake
 
 
 def test_max_load_unknown_sensor(monkeypatch):
@@ -156,6 +156,19 @@ def test_invert_loadavg_on_kernel_filter(n_runnable, updates):
     )
 
 
+def test_select_sensor_with_state(monkeypatch):
+    class Sensor:
+        def __call__(self):
+            return 0.0
+
+    monkeypatch.setitem(process_executor._SENSORS, "fake", (Sensor, 0.1))
+    monkeypatch.setenv("LOKY_LOAD_SENSOR", "fake")
+    first, _ = _select_sensor()
+    second, _ = _select_sensor()
+    assert isinstance(first, Sensor)
+    assert first is not second
+
+
 def test_resolve_max_load_none_without_env(monkeypatch):
     monkeypatch.delenv("LOKY_MAX_LOAD", raising=False)
     assert _resolve_max_load(None) is None
@@ -212,7 +225,7 @@ def test_executor_with_max_load(monkeypatch):
     try:
         assert executor._max_load == 1.0
         assert (
-            executor._load_sensor is process_executor._SENSORS["procs_running"]
+            executor._load_sensor == process_executor._SENSORS["procs_running"]
         )
     finally:
         executor.shutdown(wait=True)
