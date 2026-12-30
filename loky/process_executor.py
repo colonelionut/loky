@@ -164,7 +164,9 @@ def _runnable_procs_running():
                 return None
     except OSError:
         return None
-    return max(0.0, total - _count_own_running_threads())
+    own = _count_own_running_threads()
+    mp.util.debug(f"procs_running: total={total:g} own={own}")
+    return max(0.0, total - own)
 
 
 # Maps the sensor name to (sensor function, ramp interval in seconds). The
@@ -1493,7 +1495,12 @@ class ProcessPoolExecutor(Executor):
         # The sensor measures the whole machine, so the threshold uses all
         # the CPUs of the machine and not loky's cpu_count(), which accounts
         # for cgroups and LOKY_MAX_CPU_COUNT.
-        if runnable < self._max_load * (os.cpu_count() or 1):
+        threshold = self._max_load * (os.cpu_count() or 1)
+        mp.util.debug(
+            f"max_load decision: runnable={runnable:.2f} "
+            f"threshold={threshold:g} workers={n_processes}"
+        )
+        if runnable < threshold:
             self._spawn_worker()
 
     def _ensure_executor_running(self):
