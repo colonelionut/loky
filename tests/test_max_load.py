@@ -10,6 +10,8 @@ from loky import ProcessPoolExecutor, get_reusable_executor
 from loky.process_executor import (
     _count_own_running_threads,
     _resolve_max_load,
+    _invert_loadavg,
+    _runnable_loadavg,
     _runnable_procs_running,
     _runnable_procs_running_max,
     _select_sensor,
@@ -116,6 +118,42 @@ def test_procs_running_max_unavailable(monkeypatch):
         process_executor, "_runnable_procs_running", lambda: None
     )
     assert _runnable_procs_running_max() is None
+
+
+def test_loadavg_sensor(monkeypatch):
+    monkeypatch.setattr(
+        os, "getloadavg", lambda: (1.5, 1.0, 0.5), raising=False
+    )
+    assert _runnable_loadavg() == 1.5
+
+
+def test_loadavg_sensor_unavailable(monkeypatch):
+    monkeypatch.delattr(os, "getloadavg", raising=False)
+    assert _runnable_loadavg() is None
+
+
+def _kernel_loadavg(load, n_runnable):
+    # calc_load() from include/linux/sched/loadavg.h, on fixed-point values.
+    active = n_runnable * 2048
+    new = load * 1884 + active * (2048 - 1884)
+    if active >= load:
+        new += 2047
+    return new // 2048
+
+
+@pytest.mark.parametrize("n_runnable", [0, 1, 6, 16, 32])
+@pytest.mark.parametrize("updates", [1, 2, 3])
+def test_invert_loadavg_on_kernel_filter(n_runnable, updates):
+    # /proc/loadavg shows 2 decimals: the rounding error of up to 0.005 on
+    # each reading, amplified by the inversion, stays below 0.15.
+    load = 4 * 2048
+    old = round(load / 2048, 2)
+    for _ in range(updates):
+        load = _kernel_loadavg(load, n_runnable)
+    new = round(load / 2048, 2)
+    assert _invert_loadavg(old, new, updates) == pytest.approx(
+        n_runnable, abs=0.15
+    )
 
 
 def test_resolve_max_load_none_without_env(monkeypatch):

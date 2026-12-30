@@ -187,11 +187,38 @@ def _runnable_procs_running_max():
     return highest
 
 
+def _runnable_loadavg():
+    # 1-minute load average: it also counts the threads of this process, and
+    # needs about a minute to follow a change.
+    try:
+        return os.getloadavg()[0]
+    except (OSError, AttributeError):
+        return None
+
+
+# Every 5 s the kernel updates the 1-minute load average with n, the number of
+# runnable tasks: load = a * load + (1 - a) * n, where a = EXP_1 / FIXED_1.
+_LOADAVG_DECAY = 1884 / 2048
+_LOADAVG_PERIOD = 5.0
+
+
+def _invert_loadavg(old, new, updates):
+    """Return n, given the load average before and after some updates.
+
+    n is assumed constant over these updates, which gives
+    new = a**updates * old + (1 - a**updates) * n.
+    """
+    decay = _LOADAVG_DECAY**updates
+    return max(0.0, (new - decay * old) / (1 - decay))
+
+
 # Maps the sensor name to (sensor function, ramp interval in seconds). The
-# ramp interval is the minimum delay between two worker spawns.
+# ramp interval is the minimum delay between two worker spawns. The kernel
+# updates the load average every 5 s, so reading it more often is useless.
 _SENSORS = {
     "procs_running": (_runnable_procs_running, 1.0),
     "procs_running_max": (_runnable_procs_running_max, 1.0),
+    "loadavg": (_runnable_loadavg, 5.0),
 }
 
 
