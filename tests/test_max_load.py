@@ -11,6 +11,7 @@ from loky.process_executor import (
     _count_own_running_threads,
     _resolve_max_load,
     _invert_loadavg,
+    _InvertedLoadavg,
     _runnable_loadavg,
     _runnable_procs_running,
     _runnable_procs_running_max,
@@ -167,6 +168,56 @@ def test_select_sensor_with_state(monkeypatch):
     second, _ = _select_sensor()
     assert isinstance(first, Sensor)
     assert first is not second
+
+
+@pytest.fixture
+def fake_loadavg(monkeypatch):
+    state = {"now": 100.0, "load": 6.0}
+    monkeypatch.setattr(process_executor, "monotonic", lambda: state["now"])
+    monkeypatch.setattr(
+        process_executor, "_runnable_loadavg", lambda: state["load"]
+    )
+    return state
+
+
+def _next_loadavg(load, n_runnable):
+    a = process_executor._LOADAVG_DECAY
+    return a * load + (1 - a) * n_runnable
+
+
+def test_loadavg_inverted_follows_changes(fake_loadavg):
+    sensor = _InvertedLoadavg()
+    assert sensor() == 6.0
+    for n_runnable in (10, 3, 0, 16):
+        fake_loadavg["now"] += 5
+        fake_loadavg["load"] = _next_loadavg(fake_loadavg["load"], n_runnable)
+        assert sensor() == pytest.approx(n_runnable)
+
+
+def test_loadavg_inverted_after_constant_load(fake_loadavg):
+    # The load stays at 6 for a minute, then 10 tasks run for one update: the
+    # minute without any change must not be counted in the inversion.
+    sensor = _InvertedLoadavg()
+    for _ in range(13):
+        assert sensor() == pytest.approx(6.0)
+        fake_loadavg["now"] += 5
+    fake_loadavg["load"] = _next_loadavg(6.0, 10)
+    assert sensor() == pytest.approx(10)
+
+
+def test_loadavg_inverted_between_updates(fake_loadavg):
+    sensor = _InvertedLoadavg()
+    sensor()
+    fake_loadavg["now"] += 5
+    fake_loadavg["load"] = _next_loadavg(6.0, 10)
+    assert sensor() == pytest.approx(10)
+    fake_loadavg["now"] += 1
+    assert sensor() == pytest.approx(10)
+
+
+def test_loadavg_inverted_unavailable(fake_loadavg):
+    fake_loadavg["load"] = None
+    assert _InvertedLoadavg()() is None
 
 
 def test_resolve_max_load_none_without_env(monkeypatch):

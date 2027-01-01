@@ -1,5 +1,11 @@
 ### 3.8.0 - In development
 
+- Add an optional ``max_load`` parameter to ``ProcessPoolExecutor`` and
+  ``get_reusable_executor``, also settable with the ``LOKY_MAX_LOAD``
+  environment variable. When it is set, workers are started one at a time,
+  and only while the number of runnable tasks on the whole machine is below
+  ``max_load * os.cpu_count()``. (#233)
+
 - Fix ``Popen._launch`` on POSIX raising ``UnboundLocalError`` instead of the
   real ``OSError`` when ``os.pipe()`` fails, for instance when the parent process
   runs out of file descriptors (``EMFILE``). (#668)

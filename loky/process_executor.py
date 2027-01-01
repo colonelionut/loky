@@ -212,6 +212,35 @@ def _invert_loadavg(old, new, updates):
     return max(0.0, (new - decay * old) / (1 - decay))
 
 
+class _InvertedLoadavg:
+    """Number of runnable tasks at the last update of the load average."""
+
+    def __init__(self):
+        self._load = None
+        self._time = None
+        self._estimate = None
+
+    def __call__(self):
+        load = _runnable_loadavg()
+        if load is None:
+            return None
+        now = monotonic()
+        if self._load is None:
+            # Nothing to invert yet, start from the load average itself.
+            self._load, self._time, self._estimate = load, now, load
+            return load
+        periods = (now - self._time) / _LOADAVG_PERIOD
+        if load != self._load:
+            updates = max(1, round(periods))
+        else:
+            # Either no update yet, or updates that did not change the load.
+            updates = int(periods)
+        if updates:
+            self._estimate = _invert_loadavg(self._load, load, updates)
+            self._load, self._time = load, now
+        return self._estimate
+
+
 # Maps the sensor name to (sensor function, ramp interval in seconds). The
 # ramp interval is the minimum delay between two worker spawns. The kernel
 # updates the load average every 5 s, so reading it more often is useless.
@@ -219,6 +248,7 @@ _SENSORS = {
     "procs_running": (_runnable_procs_running, 1.0),
     "procs_running_max": (_runnable_procs_running_max, 1.0),
     "loadavg": (_runnable_loadavg, 5.0),
+    "loadavg_inverted": (_InvertedLoadavg, 5.0),
 }
 
 
