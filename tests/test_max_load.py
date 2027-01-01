@@ -1,5 +1,9 @@
+import ctypes
 import io
 import os
+import subprocess
+import sys
+import threading
 import time
 import warnings
 
@@ -218,6 +222,40 @@ def test_loadavg_inverted_between_updates(fake_loadavg):
 def test_loadavg_inverted_unavailable(fake_loadavg):
     fake_loadavg["load"] = None
     assert _InvertedLoadavg()() is None
+
+
+@pytest.mark.skipif(
+    not os.path.exists("/proc/self/task"), reason="requires /proc/self/task"
+)
+def test_count_own_running_threads_non_utf8_name():
+    # prctl(PR_SET_NAME) accepts any bytes, here a truncated UTF-8 name.
+    def set_name_and_wait():
+        ctypes.CDLL(None).prctl(15, b"worker-\xc8", 0, 0, 0)
+        ready.set()
+        done.wait()
+
+    ready, done = threading.Event(), threading.Event()
+    thread = threading.Thread(target=set_name_and_wait)
+    thread.start()
+    try:
+        assert ready.wait(10)
+        assert _count_own_running_threads() >= 1
+    finally:
+        done.set()
+        thread.join()
+
+
+@pytest.mark.skipif(
+    not os.path.exists("/proc/stat"), reason="requires /proc/stat"
+)
+def test_procs_running_sensor_sets_encoding():
+    # PEP 597: no EncodingWarning when it is turned into an error.
+    code = (
+        "from loky.process_executor import _runnable_procs_running;"
+        "assert _runnable_procs_running() is not None"
+    )
+    options = ["-X", "warn_default_encoding", "-W", "error::EncodingWarning"]
+    subprocess.run([sys.executable, *options, "-c", code], check=True)
 
 
 def test_resolve_max_load_none_without_env(monkeypatch):

@@ -143,7 +143,12 @@ def _count_own_running_threads():
     n_running = 0
     for tid in tids:
         try:
-            with open(f"/proc/self/task/{tid}/stat") as f:
+            # A thread name is cut at 15 bytes, so it can be invalid UTF-8.
+            with open(
+                f"/proc/self/task/{tid}/stat",
+                encoding="ascii",
+                errors="replace",
+            ) as f:
                 # The thread name is between parentheses and can contain
                 # spaces and parentheses, so split on the last ")".
                 state = f.read().rsplit(")", 1)[1].split()[0]
@@ -156,7 +161,7 @@ def _count_own_running_threads():
 
 def _runnable_procs_running():
     try:
-        with open("/proc/stat") as f:
+        with open("/proc/stat", encoding="ascii") as f:
             for line in f:
                 if line.startswith("procs_running"):
                     total = float(line.split()[1])
