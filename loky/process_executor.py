@@ -61,6 +61,7 @@ __author__ = "Thomas Moreau (thomas.moreau.2010@gmail.com)"
 import faulthandler
 import os
 import gc
+import math
 import sys
 import queue
 import struct
@@ -1355,7 +1356,7 @@ class ProcessPoolExecutor(Executor):
                 process. The environment variables are set before any module is
                 loaded. Note that this only works with the loky context.
             max_load: float, optional (default: None)
-                If set, workers are started one at a time, and only while the
+                If set, workers are started in a few steps, only while the
                 number of runnable tasks on the whole machine is below
                 max_load * os.cpu_count(). More workers are added later if the
                 machine becomes less busy. At least one worker is always
@@ -1550,7 +1551,7 @@ class ProcessPoolExecutor(Executor):
         if n_processes >= self._max_workers:
             return
 
-        # Read the sensor and start a worker at most once per ramp interval.
+        # Read the sensor and start workers at most once per ramp interval.
         # Looking at the last spawn is not enough: on a full machine nothing
         # is spawned, and every submit would read the sensor.
         sensor, ramp_interval = self._load_sensor
@@ -1576,11 +1577,16 @@ class ProcessPoolExecutor(Executor):
         # the CPUs of the machine and not loky's cpu_count(), which accounts
         # for cgroups and LOKY_MAX_CPU_COUNT.
         threshold = self._max_load * (os.cpu_count() or 1)
+        # Take half of the free CPUs at each step: the pool is full after a
+        # few steps, and two executors that start at the same time, and see
+        # the same free CPUs, do not overload the machine together.
+        n_new = max(0, math.ceil((threshold - runnable) / 2))
+        n_new = min(n_new, self._max_workers - n_processes)
         mp.util.debug(
             f"max_load decision: runnable={runnable:.2f} "
-            f"threshold={threshold:g} workers={n_processes}"
+            f"threshold={threshold:g} workers={n_processes} new={n_new}"
         )
-        if runnable < threshold:
+        for _ in range(n_new):
             self._spawn_worker()
 
     def _ensure_executor_running(self):

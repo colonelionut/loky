@@ -2,7 +2,7 @@
 
 - Add an optional ``max_load`` parameter to ``ProcessPoolExecutor`` and
   ``get_reusable_executor``, also settable with the ``LOKY_MAX_LOAD``
-  environment variable. When it is set, workers are started one at a time,
+  environment variable. When it is set, workers are started in a few steps,
   and only while the number of runnable tasks on the whole machine is below
   ``max_load * os.cpu_count()``. (#233)
 

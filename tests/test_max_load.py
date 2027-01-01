@@ -376,10 +376,70 @@ def test_max_load_empty_machine_ramps(fake_load):
         _check_results(futures)
         assert len(executor._processes) == 4
         assert len(spawn_times) == 4
-        gaps = [b - a for a, b in zip(spawn_times, spawn_times[1:])]
-        assert all(gap >= 0.1 for gap in gaps), gaps
+        # The first worker starts at once, the next ones after the interval.
+        assert spawn_times[1] - spawn_times[0] >= 0.1
     finally:
         executor.shutdown(wait=True)
+
+
+class _FakePool:
+    """Executors that share a fake machine and do not start any process."""
+
+    def __init__(self, monkeypatch, cpus, foreign=0, n_executors=1):
+        self.foreign = foreign
+        self.now = 1000.0
+        monkeypatch.delenv("LOKY_MAX_LOAD", raising=False)
+        monkeypatch.setenv("LOKY_LOAD_SENSOR", "fake")
+        monkeypatch.setitem(
+            process_executor._SENSORS, "fake", (lambda: self.runnable, 1.0)
+        )
+        monkeypatch.setattr(process_executor.os, "cpu_count", lambda: cpus)
+        monkeypatch.setattr(process_executor, "monotonic", lambda: self.now)
+        self.sizes = [0] * n_executors
+        self.executors = []
+        for i in range(n_executors):
+            executor = ProcessPoolExecutor(max_workers=cpus, max_load=1.0)
+            executor._processes = range(0)
+            executor._spawn_worker = lambda i=i: self._spawn(i)
+            self.executors.append(executor)
+
+    def _spawn(self, i):
+        self.sizes[i] += 1
+        self.executors[i]._processes = range(self.sizes[i])
+        self.executors[i]._last_spawn = self.now
+
+    def step(self):
+        # All the executors read the sensor before any new worker runs.
+        self.runnable = self.foreign + sum(self.sizes)
+        for executor in self.executors:
+            executor._adjust_process_count_by_load()
+        self.now += 1.0
+        return list(self.sizes)
+
+
+@pytest.mark.parametrize(
+    "cpus, foreign, expected",
+    [
+        (16, 0, [1, 9, 13, 15, 16, 16]),
+        (16, 3, [1, 7, 10, 12, 13, 13]),
+        (6, 3, [1, 2, 3, 3, 3, 3]),
+        (16, 16, [1, 1, 1, 1, 1, 1]),
+    ],
+)
+def test_max_load_takes_half_of_free_cpus(
+    monkeypatch, cpus, foreign, expected
+):
+    pool = _FakePool(monkeypatch, cpus, foreign)
+    assert [pool.step()[0] for _ in expected] == expected
+
+
+def test_max_load_two_executors_share_the_machine(monkeypatch):
+    # Both see the same free CPUs at each step. Rounding can add one worker.
+    pool = _FakePool(monkeypatch, 16, n_executors=2)
+    for _ in range(8):
+        sizes = pool.step()
+    assert sizes[0] == sizes[1]
+    assert 16 <= sum(sizes) <= 17
 
 
 @pytest.mark.skipif(

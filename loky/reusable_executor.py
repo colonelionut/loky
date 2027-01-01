@@ -100,7 +100,7 @@ def get_reusable_executor(
     in the children before any module is loaded. This only works with the
     ``loky`` context.
 
-    When ``max_load`` is set, workers are started one at a time, and only
+    When ``max_load`` is set, workers are started in a few steps, and only
     while the number of runnable tasks on the whole machine is below
     ``max_load * os.cpu_count()``. At least one worker is always running.
     It can also be set with the ``LOKY_MAX_LOAD`` environment variable.
