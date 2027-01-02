@@ -399,23 +399,12 @@ def test_max_load_full_machine(fake_load):
         executor.shutdown(wait=True)
 
 
-def test_max_load_empty_machine_ramps(fake_load):
+def test_max_load_empty_machine_fills_the_pool(fake_load):
     executor = ProcessPoolExecutor(max_workers=4, max_load=1.0)
-    spawn_times = []
-    original_spawn_worker = executor._spawn_worker
-
-    def recording_spawn_worker():
-        original_spawn_worker()
-        spawn_times.append(time.monotonic())
-
-    executor._spawn_worker = recording_spawn_worker
     try:
         futures = _submit_for(executor, 1.5)
         _check_results(futures)
         assert len(executor._processes) == 4
-        assert len(spawn_times) == 4
-        # The first worker starts at once, the next ones after the interval.
-        assert spawn_times[1] - spawn_times[0] >= 0.1
     finally:
         executor.shutdown(wait=True)
 
@@ -458,9 +447,9 @@ class _FakePool:
 @pytest.mark.parametrize(
     "cpus, foreign, expected",
     [
-        (16, 0, [1, 9, 13, 15, 16, 16]),
-        (16, 3, [1, 7, 10, 12, 13, 13]),
-        (6, 3, [1, 2, 3, 3, 3, 3]),
+        (16, 0, [8, 12, 14, 15, 16, 16]),
+        (16, 3, [7, 10, 12, 13, 13, 13]),
+        (6, 3, [2, 3, 3, 3, 3, 3]),
         (16, 16, [1, 1, 1, 1, 1, 1]),
     ],
 )
@@ -568,6 +557,7 @@ def test_max_load_decisions_are_logged(fake_load, monkeypatch):
         decisions = [m for m in messages if "max_load decision" in m]
         assert decisions
         assert all("runnable=1000.00" in m for m in decisions)
-        assert all("workers=1" in m for m in decisions)
+        assert "workers=0 new=1" in decisions[0]
+        assert all("workers=1 new=0" in m for m in decisions[1:])
     finally:
         executor.shutdown(wait=True)

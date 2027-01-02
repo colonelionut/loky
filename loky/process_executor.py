@@ -1548,11 +1548,6 @@ class ProcessPoolExecutor(Executor):
 
     def _adjust_process_count_by_load(self):
         n_processes = len(self._processes)
-        # Always keep at least one worker, so that the tasks make progress
-        # even on a fully loaded machine.
-        if n_processes == 0:
-            self._spawn_worker()
-            return
         if n_processes >= self._max_workers:
             return
 
@@ -1561,7 +1556,7 @@ class ProcessPoolExecutor(Executor):
         # is spawned, and every submit would read the sensor.
         sensor, ramp_interval = self._load_sensor
         last_decision = max(self._last_spawn, self._last_reading)
-        if monotonic() - last_decision < ramp_interval:
+        if n_processes > 0 and monotonic() - last_decision < ramp_interval:
             return
 
         self._last_reading = monotonic()
@@ -1586,6 +1581,10 @@ class ProcessPoolExecutor(Executor):
         # few steps, and two executors that start at the same time, and see
         # the same free CPUs, do not overload the machine together.
         n_new = max(0, math.ceil((threshold - runnable) / 2))
+        if n_processes == 0:
+            # Always keep at least one worker, so that the tasks make
+            # progress even on a fully loaded machine.
+            n_new = max(1, n_new)
         n_new = min(n_new, self._max_workers - n_processes)
         mp.util.debug(
             f"max_load decision: runnable={runnable:.2f} "
