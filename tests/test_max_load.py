@@ -43,7 +43,7 @@ def test_procs_running_sensor_unavailable(monkeypatch):
 def test_select_sensor_default(monkeypatch):
     monkeypatch.delenv("LOKY_LOAD_SENSOR", raising=False)
     sensor, ramp = _select_sensor()
-    assert sensor is _runnable_procs_running
+    assert sensor is _runnable_procs_running_max
     assert ramp == 1.0
 
 
@@ -333,7 +333,8 @@ def test_executor_with_max_load(monkeypatch):
     try:
         assert executor._max_load == 1.0
         assert (
-            executor._load_sensor == process_executor._SENSORS["procs_running"]
+            executor._load_sensor
+            == process_executor._SENSORS["procs_running_max"]
         )
     finally:
         executor.shutdown(wait=True)

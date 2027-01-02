@@ -184,8 +184,10 @@ _PROCS_RUNNING_SAMPLE_GAP = 0.002
 
 
 def _runnable_procs_running_max():
-    # One reading can be too low, and since the pool only grows, one low
-    # reading adds a worker for good. Take the highest of a few readings.
+    # submit() is often called right after the end of a task, when the worker
+    # is waiting for the next one: for a few ms its CPU looks free. Since the
+    # pool only grows, one reading that is too low adds a worker for good, so
+    # take the highest of a few readings.
     highest = None
     for i in range(_PROCS_RUNNING_SAMPLES):
         if i:
@@ -263,7 +265,7 @@ _SENSORS = {
 
 
 def _select_sensor():
-    name = os.environ.get("LOKY_LOAD_SENSOR", "procs_running")
+    name = os.environ.get("LOKY_LOAD_SENSOR", "procs_running_max")
     try:
         sensor, ramp_interval = _SENSORS[name]
     except KeyError:
