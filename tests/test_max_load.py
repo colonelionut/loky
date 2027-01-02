@@ -561,3 +561,53 @@ def test_max_load_decisions_are_logged(fake_load, monkeypatch):
         assert all("workers=1 new=0" in m for m in decisions[1:])
     finally:
         executor.shutdown(wait=True)
+
+
+def test_max_load_grows_without_submit(fake_load):
+    fake_load["runnable"] = 1000
+    executor = ProcessPoolExecutor(max_workers=4, max_load=1.0)
+    try:
+        futures = [executor.submit(time.sleep, 1.0) for _ in range(12)]
+        time.sleep(0.5)
+        assert len(executor._processes) == 1
+        fake_load["runnable"] = 0
+        deadline = time.monotonic() + 10
+        while len(executor._processes) < 4 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(executor._processes) == 4
+        for future in futures:
+            future.result(timeout=30)
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_max_load_sensor_not_read_when_idle(monkeypatch):
+    readings = []
+
+    def sensor():
+        readings.append(time.monotonic())
+        return 1000
+
+    monkeypatch.setitem(process_executor._SENSORS, "fake", (sensor, 0.05))
+    monkeypatch.setenv("LOKY_LOAD_SENSOR", "fake")
+    executor = ProcessPoolExecutor(max_workers=4, max_load=1.0)
+    try:
+        for future in [executor.submit(time.sleep, 0.1) for _ in range(4)]:
+            future.result()
+        n_readings = len(readings)
+        assert n_readings > 1
+        time.sleep(0.5)
+        assert len(readings) == n_readings
+    finally:
+        executor.shutdown(wait=True)
+
+
+@pytest.mark.parametrize("wait", [True, False])
+def test_max_load_shutdown_with_pending_tasks(fake_load, wait):
+    # The manager thread must not start workers on a closed executor.
+    executor = ProcessPoolExecutor(max_workers=4, max_load=1.0)
+    fake_load["runnable"] = 1000
+    futures = [executor.submit(_square_slowly, i) for i in range(50)]
+    fake_load["runnable"] = 0
+    executor.shutdown(wait=wait)
+    _check_results(enumerate(futures))

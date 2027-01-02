@@ -812,6 +812,11 @@ class _ExecutorManagerThread(threading.Thread):
         # of new processes or shut down
         self.processes_management_lock = executor._processes_management_lock
 
+        # With max_load, how often to check if more workers can be started.
+        self.ramp_interval = (
+            executor._load_sensor[1] if executor._load_sensor else None
+        )
+
         # Long-running executors can recycle workers many times over their
         # lifetime; the user only needs to hear about it once.
         self.recycling_warned = False
@@ -878,6 +883,34 @@ class _ExecutorManagerThread(threading.Thread):
                 if not self.pending_work_items:
                     self.join_executor_internals()
                     return
+            elif self.needs_more_workers():
+                self.start_more_workers()
+
+    def needs_more_workers(self):
+        # With max_load, the pool can be smaller than max_workers.
+        if self.ramp_interval is None:
+            return False
+        n_processes = len(self.processes)
+        if len(self.pending_work_items) <= n_processes:
+            return False
+        executor = self.executor_reference()
+        return executor is not None and n_processes < executor._max_workers
+
+    def start_more_workers(self):
+        # submit() also starts workers, but with long tasks the next submit
+        # can come much later than the moment when some CPUs are free.
+        executor = self.executor_reference()
+        if executor is None:
+            return
+        # Same locks as submit(), so that the executor cannot be shut down
+        # while the workers are started.
+        with self.shutdown_lock:
+            if not self.executor_flags.shutdown:
+                with self.processes_management_lock:
+                    executor._adjust_process_count()
+        # The weakref callback takes shutdown_lock: delete the reference only
+        # after the lock is released.
+        del executor
 
     def add_call_item_to_queue(self):
         # Fills call_queue with _WorkItems from pending_work_items.
@@ -917,7 +950,10 @@ class _ExecutorManagerThread(threading.Thread):
         wakeup_reader = self.thread_wakeup._reader
         readers = [result_reader, wakeup_reader]
         worker_sentinels = [p.sentinel for p in list(self.processes.values())]
-        ready = wait(readers + worker_sentinels)
+        timeout = self.ramp_interval if self.needs_more_workers() else None
+        ready = wait(readers + worker_sentinels, timeout=timeout)
+        if not ready:
+            return None, False, None
 
         bpe = None
         is_broken = True
