@@ -12,7 +12,7 @@ import pytest
 from loky import process_executor
 from loky import ProcessPoolExecutor, get_reusable_executor
 from loky.process_executor import (
-    _count_own_running_threads,
+    _own_running_threads,
     _resolve_max_load,
     _invert_loadavg,
     _InvertedLoadavg,
@@ -64,7 +64,7 @@ def test_max_load_unknown_sensor(monkeypatch):
 def test_procs_running_sensor_parsing(monkeypatch, value, expected):
     content = f"cpu 1 2 3 4\nprocs_running {value}\nprocs_blocked 0\n"
     monkeypatch.setattr(
-        process_executor, "_count_own_running_threads", lambda: 1
+        process_executor, "_own_running_threads", lambda: {"1"}
     )
     monkeypatch.setattr(
         process_executor,
@@ -75,12 +75,31 @@ def test_procs_running_sensor_parsing(monkeypatch, value, expected):
     assert _runnable_procs_running() == expected
 
 
+@pytest.mark.parametrize(
+    "before, after",
+    [({"1"}, {"1", "2"}), ({"1", "2"}, {"1"}), ({"1", "2"}, {"1", "3"})],
+)
+def test_procs_running_sensor_thread_state_changes(monkeypatch, before, after):
+    # Thread 1 reads the sensor, the others run only before or after that.
+    threads = iter([before, after])
+    monkeypatch.setattr(
+        process_executor, "_own_running_threads", lambda: next(threads)
+    )
+    monkeypatch.setattr(
+        process_executor,
+        "open",
+        lambda *a, **k: io.StringIO("procs_running 7\n"),
+        raising=False,
+    )
+    assert _runnable_procs_running() == 6.0
+
+
 @pytest.mark.skipif(
     not os.path.exists("/proc/self/task"), reason="requires /proc/self/task"
 )
-def test_count_own_running_threads_real_proc():
+def test_own_running_threads_real_proc():
     # At least the thread running this test is runnable.
-    assert _count_own_running_threads() >= 1
+    assert len(_own_running_threads()) >= 1
 
 
 @pytest.mark.skipif(
@@ -93,7 +112,7 @@ def test_count_own_running_threads_real_proc():
         ("1234 (a) R) S 1 2 3", False),
     ],
 )
-def test_count_own_running_threads_parsing(monkeypatch, stat, at_least_one):
+def test_own_running_threads_parsing(monkeypatch, stat, at_least_one):
     # Every thread gets the same fake stat line. The name can contain
     # spaces and parentheses, so the state is the field after the last ")".
     monkeypatch.setattr(
@@ -102,7 +121,7 @@ def test_count_own_running_threads_parsing(monkeypatch, stat, at_least_one):
         lambda *a, **k: io.StringIO(stat),
         raising=False,
     )
-    n_running = _count_own_running_threads()
+    n_running = len(_own_running_threads())
     if at_least_one:
         assert n_running >= 1
     else:
@@ -227,7 +246,7 @@ def test_loadavg_inverted_unavailable(fake_loadavg):
 @pytest.mark.skipif(
     not os.path.exists("/proc/self/task"), reason="requires /proc/self/task"
 )
-def test_count_own_running_threads_non_utf8_name():
+def test_own_running_threads_non_utf8_name():
     # prctl(PR_SET_NAME) accepts any bytes, here a truncated UTF-8 name.
     def set_name_and_wait():
         ctypes.CDLL(None).prctl(15, b"worker-\xc8", 0, 0, 0)
@@ -239,7 +258,7 @@ def test_count_own_running_threads_non_utf8_name():
     thread.start()
     try:
         assert ready.wait(10)
-        assert _count_own_running_threads() >= 1
+        assert len(_own_running_threads()) >= 1
     finally:
         done.set()
         thread.join()

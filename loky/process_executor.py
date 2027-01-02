@@ -128,8 +128,8 @@ except ImportError:
 # this system.
 
 
-def _count_own_running_threads():
-    """Return the number of runnable threads of the current process.
+def _own_running_threads():
+    """Return the ids of the runnable threads of the current process.
 
     They must not be counted as load: the thread reading the sensor is
     running, and submit() wakes up the executor manager thread, which
@@ -139,8 +139,8 @@ def _count_own_running_threads():
     try:
         tids = os.listdir("/proc/self/task")
     except OSError:
-        return 1
-    n_running = 0
+        return {str(threading.get_native_id())}
+    running = set()
     for tid in tids:
         try:
             # A thread name is cut at 15 bytes, so it can be invalid UTF-8.
@@ -155,11 +155,12 @@ def _count_own_running_threads():
         except (OSError, IndexError):
             continue
         if state == "R":
-            n_running += 1
-    return n_running
+            running.add(tid)
+    return running
 
 
 def _runnable_procs_running():
+    before = _own_running_threads()
     try:
         with open("/proc/stat", encoding="ascii") as f:
             for line in f:
@@ -170,7 +171,10 @@ def _runnable_procs_running():
                 return None
     except OSError:
         return None
-    own = _count_own_running_threads()
+    # A thread that wakes up after /proc/stat is read is not in the total.
+    # Subtracting it would show a free CPU that does not exist, so count only
+    # the threads that were running both before and after.
+    own = len(before & _own_running_threads())
     mp.util.debug(f"procs_running: total={total:g} own={own}")
     return max(0.0, total - own)
 
